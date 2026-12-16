@@ -3,9 +3,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from xbotics_o20 import cli
 from xbotics_o20.backends import O20DeviceState
 from xbotics_o20.joints import HOME_POSITIONS, motor17_to_public20
+
+
+@pytest.fixture(autouse=True)
+def isolated_default_config(tmp_path, monkeypatch) -> Path:
+    """避免 CLI 测试读取或备份开发者本机用户数据目录中的真实 config.json。"""
+    config_path = tmp_path / "user_data" / "config.json"
+    monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
+    return config_path
 
 
 def test_validate_actions_cli_passes_runtime_library(capsys) -> None:
@@ -103,6 +113,33 @@ def test_pose_cli_limits_steps_from_current_state(monkeypatch, capsys) -> None:
     assert "发送成功：4 步" in capsys.readouterr().out
     assert [round(item[0][5]) for item in backend.sent] == [135, 90, 45, 0]
     assert all(item[1] == 77 for item in backend.sent)
+
+
+def test_pose_cli_rejects_out_of_range_speed_before_connecting(monkeypatch, capsys) -> None:
+    def fail_build(*_args, **_kwargs):
+        raise AssertionError("速度校验失败时不应连接后端")
+
+    monkeypatch.setattr(cli, "build_backend", fail_build)
+    target = ",".join(str(value) for value in HOME_POSITIONS)
+
+    code = cli.main(["pose", "reset", "--positions", target, "--backend", "mock", "--speed", "200"])
+
+    assert code == 2
+    assert "--speed 必须在 0-130 之间" in capsys.readouterr().err
+
+
+def test_pose_cli_allows_explicit_zero_speed(monkeypatch, capsys) -> None:
+    start = list(HOME_POSITIONS)
+    start[5] = 20
+    backend = FakePoseBackend(start)
+    target = ",".join(str(value) for value in HOME_POSITIONS)
+    monkeypatch.setattr(cli, "build_backend", lambda _config, _backend_name=None: backend)
+
+    code = cli.main(["pose", "reset", "--positions", target, "--backend", "mock", "--speed", "0"])
+
+    assert code == 0
+    assert "发送成功：1 步" in capsys.readouterr().out
+    assert [speed for _positions, speed in backend.sent] == [0]
 
 
 def test_pose_cli_blocks_without_required_telemetry(monkeypatch, capsys) -> None:

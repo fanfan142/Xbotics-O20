@@ -48,3 +48,29 @@ def test_camera_service_mirrors_frame_before_return(monkeypatch) -> None:
 
     assert mirrored_frame == "flipped:raw:1"
     assert raw_frame == "raw"
+
+
+def test_camera_service_releases_capture_when_mediapipe_init_fails(monkeypatch) -> None:
+    class FakeCap:
+        released = False
+
+        def isOpened(self):
+            return True
+
+        def release(self):
+            self.released = True
+
+    cap = FakeCap()
+    monkeypatch.setattr(camera_service, "camera_dependency_error", lambda: "")
+    monkeypatch.setattr(camera_service, "mediapipe_dependency_error", lambda: "")
+    monkeypatch.setattr(camera_service, "camera_device_error", lambda _index: "")
+    monkeypatch.setattr(camera_service.cv2, "VideoCapture", lambda *_args: cap)
+    service = camera_service.CameraService()
+    monkeypatch.setattr(service, "_configure_capture", lambda _cap: None)
+    monkeypatch.setattr(service, "_create_landmarker", lambda: None)
+
+    assert service.start() is False
+    assert service.is_running is False
+    assert cap.released is True
+    assert service._cap is None
+    assert service.last_error == "MediaPipe 初始化失败"

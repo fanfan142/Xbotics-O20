@@ -13,17 +13,26 @@
 - 视角控制：URDF 模型支持手背、掌心、侧面和复位视角。
 - 手势遥控：摄像头识别手部姿态，并映射到 O20 关节空间。
 - 遥控调参：可调整平滑、侧摆增益、侧摆死区和发送阈值，并显示最近侧摆输出。
-- 动作系统：预设手势、txt 动作导入、自定义动作和宏队列。
+- 动作系统：内置 21 个动作（12 个预设手势、1 个系统复位、8 个由 txt 导入的示例），支持 txt 动作导入、自定义动作和宏队列。
 - 安全防护：步长限制、电流/温度保护、停止请求和控制源互斥。
 - 诊断工具：检查运行环境、CANFD 运行文件、设备响应和动作库格式。
 
 ## 更新日志
 
+### v0.3.1 (2026-12-16)
+
+- 修复三维视角每秒被状态刷新重置、正常断开后状态面板仍显示旧遥测、摄像头线程异常后静默退出
+- 修复设置页保存空模型路径不派生、COM 下拉空占位项清空已保存端口、驱动打开失败未关闭端口
+- 加强动作 ID 判重与 hold_sec 布尔值处理、CANFD 诊断错误捕获与连接宽限期；补充文档与启动器回归测试
+- 随仓库提交 `.gitattributes` 固定 `.bat` CRLF 与二进制资源字节
+
 ### v0.3.0 (2026-12-16)
+
 
 - 界面重构为分页工作区（状态 / 关节 / 模型 / 动作 / 视觉 / 日志），采用紧凑扁平主题与更清晰的连接/控制状态栏
 - 修复空闲刷新覆盖未发送手动滑块编辑的问题，并补充桌面状态安全回归测试
 - `run_console.py` 启动器自动创建/修复仓库内 `.venv`，支持离线复用并串行化并发启动
+- 修复 `run.bat` 在 LF 换行下无法被 cmd.exe 正确解析的问题，并加固启动器并发锁的释放逻辑
 - 模板资源与用户数据目录分离；完善动作库路径解析、诊断信息与平台支持说明
 - 补齐依赖约束、发布页面截图与更多单元测试
 
@@ -56,7 +65,7 @@
 
 ## 快速开始
 
-克隆仓库后无需手动创建或激活虚拟环境。首次启动需要联网下载依赖；启动器会在仓库内创建专用 `.venv`，所有依赖只安装到该环境，完成后自动重启控制台。依赖完整时，后续启动会跳过安装；无效或从其他机器复制来的普通 `.venv` 会原位修复并重装依赖，不会清空目录。并发启动会串行完成环境检查，避免同时修改依赖。
+克隆仓库后无需手动创建或激活虚拟环境。首次启动需要联网下载依赖；启动器会在仓库内创建专用 `.venv`，所有依赖只安装到该环境，完成后自动启动控制台。依赖完整时，后续启动会跳过安装；无效或从其他机器复制来的普通 `.venv` 会原位修复并重装依赖，不会清空目录。并发启动会串行完成环境检查，避免同时修改依赖。
 
 Windows 可直接双击 `run.bat`，也可在 PowerShell 中运行：
 
@@ -78,9 +87,11 @@ python3 "run_console.py"
 - 桌面控制台支持 Windows 10/11 x64 和主流 x86_64 Linux 发行版。macOS、ARM Linux 与移动平台不在当前支持范围内。
 - 首次依赖安装需要访问 Python 包索引；`.venv` 依赖完整后可离线启动。
 - 仓库仅内置 Windows x64 的 `HCanbus.dll`。Linux 连接真机仍需安装厂商 CANFD 运行库并配置设备权限；虚拟模式不需要硬件或驱动。
-- 摄像头手势依赖 MediaPipe 提供的 `opencv-contrib-python`，主依赖不会同时安装冲突的 `opencv-python`。
+- 摄像头手势依赖 `mediapipe`，其依赖链需要 `opencv-contrib-python`（主清单已显式约束为 `>=4.12,<5`）；启动器会拦截并清理冲突的 `opencv-python` 等发行版。
 
 首次只想查看界面和动作库，可选择“虚拟模式”。连接实物前建议先运行诊断：
+
+> 说明：本文中 `VAR=value python ...` 形式的命令为 bash/Linux 写法；Windows PowerShell 请先用 `$env:VAR="value"` 设置环境变量（例如 `$env:PYTHONPATH="src"`），再执行 `python -m xbotics_o20 ...`。
 
 ```bash
 PYTHONPATH=src python -m xbotics_o20 scan --canfd-library
@@ -151,22 +162,24 @@ PYTHONPATH=src python -m xbotics_o20 import-demo "<动作目录>" --save
 - Windows：`%LOCALAPPDATA%/Xbotics/O20`
 - Linux：`${XDG_DATA_HOME:-~/.local/share}/xbotics_o20`
 
-动作库实际文件为该目录下的 `action_library/actions.json`；通过 `--config` 指定配置时，动作库位于该配置文件同级的 `action_library/actions.json`。每帧使用 16 个关节值：
+动作库实际文件为该目录下的 `action_library/actions.json`；通过 `--config` 指定配置时，动作库位于该配置文件同级的 `action_library/actions.json`。动作库文件是动作对象组成的 JSON 数组，每帧使用 16 个关节值；下面是一条动作示例（整份动作库需放在数组内）：
 
 ```json
-{
-  "name": "wave_left",
-  "title": "挥左手",
-  "category": "preset",
-  "loop": 1,
-  "frames": [
-    {
-      "positions": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      "speed": 60,
-      "hold_sec": 0.18
-    }
-  ]
-}
+[
+  {
+    "name": "example_wave",
+    "title": "示例：挥手",
+    "category": "preset",
+    "loop": 1,
+    "frames": [
+      {
+        "positions": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "speed": 60,
+        "hold_sec": 0.18
+      }
+    ]
+  }
+]
 ```
 
 ## Linux 权限

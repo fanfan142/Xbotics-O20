@@ -146,7 +146,10 @@ class ActionPlayer:
                 sent += 1
                 if progress_callback is not None:
                     progress_callback(sent, total)
-                time.sleep(max(self.safety_config.min_frame_dt_s, frame.hold_sec))
+                # 用 stop_event.wait 代替 sleep：停止键在帧间停留期间也能立刻生效（含最后一帧）。
+                if stop_event.wait(max(self.safety_config.min_frame_dt_s, frame.hold_sec)):
+                    safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
+                    return PlayResult(False, f"{action.title} 已停止，{safe_message}", sent)
         except SafetyStop as exc:
             safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
             return PlayResult(False, f"{action.title} 保护停止：{exc}，{safe_message}", sent)

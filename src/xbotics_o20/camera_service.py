@@ -60,10 +60,13 @@ def camera_device_error(camera_index: int) -> str:
 
 @contextmanager
 def _suppress_native_stderr():
+    original = None
     try:
         original = os.dup(2)
         devnull = os.open(os.devnull, os.O_WRONLY)
     except OSError:
+        if original is not None:
+            os.close(original)
         yield
         return
     try:
@@ -225,6 +228,13 @@ class CameraService:
             return False
         self._configure_capture(self._cap)
         self._hand_landmarker = self._create_landmarker()
+        if self._hand_landmarker is None:
+            # MediaPipe 初始化失败时不能当作“摄像头已启动”，否则上层一直以为识别可用。
+            self._cap.release()
+            self._cap = None
+            if not self.last_error:
+                self.last_error = "MediaPipe 初始化失败"
+            return False
         self._running = True
         return True
 

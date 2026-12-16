@@ -50,7 +50,8 @@ class MacroService:
         stop_event = stop_event or threading.Event()
         if not self._steps:
             return False, "宏队列为空"
-        for step in self._steps:
+        # 迭代快照：执行线程运行期间界面仍可能增删步骤。
+        for step in self.steps:
             for _ in range(step.repeat):
                 if stop_event.is_set():
                     return False, "宏执行已停止"

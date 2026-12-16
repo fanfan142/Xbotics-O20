@@ -83,6 +83,8 @@ def normalize_text(text: str) -> str:
 
 
 def _safe_speed(value: Any) -> int:
+    if isinstance(value, bool):
+        return 60
     try:
         speed = int(value)
     except Exception:
@@ -90,8 +92,34 @@ def _safe_speed(value: Any) -> int:
     return max(0, min(130, speed))
 
 
+def _safe_hold_sec(value: Any) -> float:
+    """与 validate_actions_payload 的 0.04-30s 规则保持一致，非法值回退默认。"""
+    if isinstance(value, bool):
+        return 0.18
+    try:
+        hold_sec = float(value)
+    except Exception:
+        hold_sec = 0.18
+    if not math.isfinite(hold_sec):
+        hold_sec = 0.18
+    return max(0.04, min(30.0, hold_sec))
+
+
+def _safe_loop(value: Any) -> int:
+    """与 validate_actions_payload 的 1-100 规则保持一致，非法值回退 1。"""
+    if isinstance(value, bool):
+        return 1
+    try:
+        loop = int(value)
+    except Exception:
+        loop = 1
+    return max(1, min(100, loop))
+
+
 def _normalize_frame(frame: dict[str, Any], *, puppet_safe_mode: bool = False) -> ActionFrame:
-    positions = frame.get("positions", HOME_POSITIONS)
+    positions = frame.get("positions")
+    if positions is None:
+        positions = HOME_POSITIONS
     if puppet_safe_mode:
         normalized_positions = keep_puppet_pose_safe(positions)
     else:
@@ -99,7 +127,7 @@ def _normalize_frame(frame: dict[str, Any], *, puppet_safe_mode: bool = False) -
     return ActionFrame(
         positions=normalized_positions,
         speed=_safe_speed(frame.get("speed", 60)),
-        hold_sec=max(0.04, float(frame.get("hold_sec", 0.18))),
+        hold_sec=_safe_hold_sec(frame.get("hold_sec", 0.18)),
     )
 
 
@@ -130,13 +158,15 @@ def normalize_action(payload: dict[str, Any], *, puppet_safe_mode: bool = False)
             frames.insert(0, _home_frame())
         if not _is_home_frame(frames[-1]):
             frames.append(_home_frame())
+    raw_aliases = payload.get("aliases")
+    aliases = [str(item) for item in raw_aliases] if isinstance(raw_aliases, (list, tuple)) else []
     return ActionDefinition(
         name=name,
         title=str(payload.get("title") or name.replace("_", " ").title()),
         description=str(payload.get("description") or ""),
         category=category,
-        aliases=[str(item) for item in (payload.get("aliases") or [])],
-        loop=max(1, int(payload.get("loop", 1))),
+        aliases=aliases,
+        loop=_safe_loop(payload.get("loop", 1)),
         frames=frames,
     )
 
@@ -184,12 +214,14 @@ def validate_actions_payload(
 
         raw_name = action.get("name")
         name = str(raw_name).strip() if isinstance(raw_name, str) else ""
+        # 与 normalize_action 一致按小写判重，避免 "Fist"/"fist" 通过校验后加载成同名动作。
+        normalized_name = name.lower()
         if not name:
             issues.append(ActionValidationIssue(f"{action_path}.name", "动作 ID 不能为空"))
-        elif name in seen:
-            issues.append(ActionValidationIssue(f"{action_path}.name", f"动作 ID 重复，首次出现在 $[{seen[name]}]"))
+        elif normalized_name in seen:
+            issues.append(ActionValidationIssue(f"{action_path}.name", f"动作 ID 重复，首次出现在 $[{seen[normalized_name]}]"))
         else:
-            seen[name] = action_index
+            seen[normalized_name] = action_index
         if name and name != str(raw_name):
             issues.append(ActionValidationIssue(f"{action_path}.name", "动作 ID 前后不能有空格"))
         if name and re.search(r"\s", name):
@@ -248,7 +280,7 @@ def validate_actions_payload(
                 issues.append(ActionValidationIssue(f"{frame_path}.hold_sec", "停留时间必须在 0.04-30 秒之间"))
 
     for required_name in required_names:
-        if required_name not in seen:
+        if required_name not in seen and str(required_name).lower() not in seen:
             issues.append(ActionValidationIssue("$", f"缺少界面快捷动作：{required_name}"))
     return issues
 

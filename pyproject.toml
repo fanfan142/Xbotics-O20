@@ -4,10 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xbotics-o20"
-version = "0.3.0"
+version = "0.3.1"
 description = "Cross-platform desktop console for Xbotics O20 dexterous hand"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
 dependencies = ["PySide6>=6.6", "opencv-contrib-python>=4.12,<5", "mediapipe>=0.10.33"]
 
 [project.optional-dependencies]

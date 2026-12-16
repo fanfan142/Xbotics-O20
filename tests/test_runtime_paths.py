@@ -60,6 +60,26 @@ def test_process_lock_uses_user_data_root(tmp_path, monkeypatch) -> None:
     assert lock.path == tmp_path / "locks" / "canfd-2.lock"
 
 
+def test_process_lock_blocks_second_holder_until_released(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(process_lock, "USER_DATA_ROOT", tmp_path)
+    first = process_lock.CanfdProcessLock(0)
+    second = process_lock.CanfdProcessLock(0)
+
+    assert first.acquire() is True
+    try:
+        assert second.acquire() is False
+        with pytest.raises(RuntimeError, match="正被其他 xbotics_o20 进程占用"):
+            with process_lock.CanfdProcessLock(0):
+                pass
+    finally:
+        first.release()
+
+    assert second.acquire() is True
+    second.release()
+    with process_lock.CanfdProcessLock(0) as held:
+        assert held.path.exists()
+
+
 def test_native_archive_rejects_symbolic_links(tmp_path) -> None:
     archive = tmp_path / "unsafe.tar"
     with tarfile.open(archive, "w") as package:

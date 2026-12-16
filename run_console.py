@@ -123,6 +123,8 @@ def _run(command: list[str]) -> subprocess.CompletedProcess:
 def _bootstrap_lock():
     BOOTSTRAP_LOCK.parent.mkdir(parents=True, exist_ok=True)
     lock_file = BOOTSTRAP_LOCK.open("a+b")
+    locked = False
+    waiting = False
     try:
         lock_file.seek(0, os.SEEK_END)
         if lock_file.tell() == 0:
@@ -131,29 +133,37 @@ def _bootstrap_lock():
         lock_file.seek(0)
         if os.name == "nt":
             import msvcrt
-
-            while True:
-                try:
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.2)
         else:
             import fcntl
 
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        while True:
+            try:
+                if os.name == "nt":
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if not waiting:
+                    print("另一个启动器正在准备运行环境，等待其完成...")
+                    waiting = True
+                time.sleep(0.2)
         yield
     finally:
-        lock_file.seek(0)
-        if os.name == "nt":
-            import msvcrt
+        try:
+            if locked:
+                lock_file.seek(0)
+                if os.name == "nt":
+                    import msvcrt
 
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
 
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        lock_file.close()
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_file.close()
 
 
 def _dependency_status() -> int:

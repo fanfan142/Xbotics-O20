@@ -1,0 +1,8 @@
+# Windows batch files must keep CRLF endings; cmd.exe misparses LF-only scripts.
+*.bat text eol=crlf
+
+# Binary assets (keep byte-for-byte)
+*.png binary
+*.dll binary
+*.STL binary
+*.task binary

@@ -53,7 +53,6 @@ from . import __version__
 from . import camera_service as camera_mod
 from .actions import (
     ActionDefinition,
-    PRODUCT_REQUIRED_ACTION_NAMES,
     action_identity_from_prompt,
     load_actions,
     load_demo_txt_action,
@@ -357,9 +356,11 @@ RPS_COUNTER_ACTION = {
     "Scissors": ("Rock", "fist"),
 }
 
-QUICK_GESTURE_ACTIONS = (
-    *PRODUCT_REQUIRED_ACTION_NAMES,
-)
+RPS_GESTURE_LABELS = {
+    "Rock": "石头",
+    "Paper": "布",
+    "Scissors": "剪刀",
+}
 
 BACKEND_OPTIONS: tuple[tuple[str, str], ...] = (
     ("direct", "直连模式"),
@@ -394,16 +395,10 @@ def _scrollable_page(widget: QWidget) -> QScrollArea:
     return scroll
 
 
-def _format_values(values: list[float] | list[int] | None, suffix: str = "") -> str:
-    if values is None:
-        return "不可用"
-    if not values:
+def _gesture_display(gesture: str | None) -> str:
+    if not gesture:
         return "--"
-    peak = max(float(v) for v in values)
-    low = min(float(v) for v in values)
-    preview = ", ".join(f"{float(v):.0f}{suffix}" for v in values[:5])
-    more = " ..." if len(values) > 5 else ""
-    return f"{preview}{more} | min={low:.0f}{suffix}, max={peak:.0f}{suffix}"
+    return RPS_GESTURE_LABELS.get(gesture, gesture)
 
 
 def _normalize_side(side: str | None) -> str:
@@ -747,13 +742,18 @@ class CameraThread(QThread):
         self._min_interval = 1.0 / max(float(max_fps), 1.0)
         self._stop_event = threading.Event()
         self._mirror_lock = threading.Lock()
+        self.error = ""
 
     def run(self) -> None:
         last_emit = 0.0
         while not self._stop_event.is_set():
             with self._mirror_lock:
                 mirrored = self._mirrored
-            frame = self._service.read_frame(mirrored=mirrored)
+            try:
+                frame = self._service.read_frame(mirrored=mirrored)
+            except Exception as exc:
+                self.error = str(exc)
+                return
             if frame is None:
                 self._stop_event.wait(0.03)
                 continue
@@ -885,8 +885,6 @@ class InfoPanel(QFrame):
                 self._telemetry_items[(row, key)] = item
         layout.addWidget(self._telemetry, 1)
 
-        self._public20_label = QLabel("--")
-
     def _add_summary_cell(self, layout: QGridLayout, index: int, key: str, value: str) -> None:
         row = index
         name = QLabel(key)
@@ -909,6 +907,15 @@ class InfoPanel(QFrame):
     def set_control_source(self, text: str) -> None:
         self._summary["控制源"].setText(text)
 
+    def reset_state(self) -> None:
+        self._summary["连接"].setText("未连接")
+        self._summary["连接方式"].setText("--")
+        self._summary["设备侧"].setText("--")
+        self._summary["当前动作"].setText("--")
+        self._summary["最近错误"].setText("--")
+        for item in self._telemetry_items.values():
+            item.setText("--")
+
     def set_status(self, text: str, ok: bool = True) -> None:
         self._status.setObjectName("StatusOk" if ok else "StatusBad")
         self._status.style().unpolish(self._status)
@@ -928,7 +935,6 @@ class InfoPanel(QFrame):
             self._telemetry_items[(index, "current")].setText(_telemetry_value(state.current_ma, index, "mA", decimals=0))
             self._telemetry_items[(index, "temperature")].setText(_telemetry_value(state.temperature_c, index, "C", decimals=0))
             self._telemetry_items[(index, "fault")].setText(_fault_value(state.fault_status, index))
-        self._public20_label.setText(json.dumps(state.public20, ensure_ascii=False))
 
 
 class ActionLibraryPanel(QFrame):
@@ -949,6 +955,7 @@ class ActionLibraryPanel(QFrame):
         self._columns = self._max_columns
         self._source_actions: list[ActionDefinition] = []
         self._buttons: list[QPushButton] = []
+        self._enabled = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         head = QHBoxLayout()
@@ -1029,6 +1036,7 @@ class ActionLibraryPanel(QFrame):
             for index, action in enumerate(grouped[category]):
                 button = QPushButton(action.title)
                 button.setObjectName("ActionButton")
+                button.setEnabled(self._enabled)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 button.setToolTip(f"{action.name}\n{action.description}\n{len(action.frames)} 帧 / {_action_duration(action):.2f}s")
                 button.clicked.connect(lambda _=False, selected=action: self._on_action(selected))
@@ -1059,8 +1067,9 @@ class ActionLibraryPanel(QFrame):
         }.get(category, category)
 
     def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
         for button in self._buttons:
-            button.setEnabled(enabled)
+            button.setEnabled(self._enabled)
 
     def start_progress(self, action: ActionDefinition) -> None:
         self._progress_box.setVisible(True)
@@ -1195,7 +1204,10 @@ class O20TwinWidget(QWidget):
         self.update()
 
     def set_side(self, side: str) -> None:
-        self._side = _normalize_side(side)
+        normalized = _normalize_side(side)
+        if normalized == self._side:
+            return
+        self._side = normalized
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -1396,7 +1408,11 @@ class UrdfTwinPanel(QFrame):
         self._push_positions()
 
     def set_side(self, side: str) -> None:
-        self._side = _normalize_side(side)
+        normalized = _normalize_side(side)
+        if normalized == self._side:
+            # 周期状态刷新每秒都会回传同一侧别，重复推送会触发 JS 重置用户视角。
+            return
+        self._side = normalized
         self._push_side()
 
     def set_view_mode(self, mode: str) -> None:
@@ -1936,9 +1952,9 @@ class CameraPreviewPanel(QFrame):
             instant_fps = 1.0 / max(now - self._last_frame_at, 1e-6)
             self._fps_ema = instant_fps if self._fps_ema <= 0 else self._fps_ema * 0.85 + instant_fps * 0.15
         self._last_frame_at = now
-        self._gesture.setText(f"手势：{gesture or '--'}")
+        self._gesture.setText(f"手势：{_gesture_display(gesture)}")
         fps_text = f"{self._fps_ema:.1f}fps" if self._fps_ema > 0 else "--fps"
-        self._status.setText(f"识别状态：{handedness or '--'} | {gesture or '--'} | {fps_text}")
+        self._status.setText(f"识别状态：{handedness or '--'} | {_gesture_display(gesture)} | {fps_text}")
 
     def on_camera_stopped(self) -> None:
         self._gesture.setText("手势：--")
@@ -2022,7 +2038,7 @@ class RPSPanel(QFrame):
         )
         self._image.setPixmap(pixmap)
         gesture = getattr(detection, "gesture", None) if detection else None
-        self._detected.setText(f"检测到手势：{gesture or '--'}")
+        self._detected.setText(f"检测到手势：{_gesture_display(gesture)}")
 
     def on_camera_stopped(self) -> None:
         self._latest_frame_detection = None
@@ -2088,7 +2104,9 @@ class RPSPanel(QFrame):
         self._wins += 1 if outcome == "你赢了" else 0
         self._draws += 1 if outcome == "平局" else 0
         self._score.setText(f"胜:{self._wins} 负:{self._losses} 平:{self._draws}")
-        self._result.setText(f"你出 {player}，O20 出 {computer}：{outcome}")
+        self._result.setText(
+            f"你出 {_gesture_display(player)}，O20 出 {_gesture_display(computer)}：{outcome}"
+        )
         self._start_btn.setText("开始")
         action_name = RPS_COUNTER_ACTION.get(player, ("", ""))[1]
         if action_name:
@@ -2709,11 +2727,13 @@ class MainWindow(QMainWindow):
         self._set_control_source("idle", "空闲")
         self._last_sent_positions = None
         self._manual_editor_dirty = False
+        self._info_panel.reset_state()
         self._update_manual_editor_mode()
         if backend is None:
             self._connect_btn.setEnabled(True)
             self._connect_btn.setText("连接")
             self._set_backend_status("未连接", ok=True)
+            self._info_panel.set_status("未连接", ok=True)
             if self._connect_after_disconnect:
                 self._connect_after_disconnect = False
                 QTimer.singleShot(0, self._resume_connection_after_disconnect)
@@ -2741,6 +2761,7 @@ class MainWindow(QMainWindow):
             self._log_line(f"断开异常：{task.error}")
             return
         self._set_backend_status("未连接", ok=True)
+        self._info_panel.set_status("未连接", ok=True)
         if task.log_result:
             self._log_line("设备已断开")
         if reconnect:
@@ -2767,7 +2788,7 @@ class MainWindow(QMainWindow):
     def _run_action(self, action: ActionDefinition) -> None:
         if not self._ensure_backend_ready():
             return
-        if self._action_task is not None:
+        if self._action_task is not None and self._action_task.isRunning():
             QMessageBox.information(self, "动作", "当前已有动作在执行")
             return
         if not self._claim_control_source("action", "预设手势"):
@@ -2808,7 +2829,7 @@ class MainWindow(QMainWindow):
     def _execute_macro(self, macro: MacroService) -> None:
         if not self._ensure_backend_ready():
             return
-        if self._action_task is not None:
+        if self._action_task is not None and self._action_task.isRunning():
             QMessageBox.information(self, "宏功能", "当前已有动作在执行")
             return
         if not self._claim_control_source("macro", "宏功能"):
@@ -2867,7 +2888,10 @@ class MainWindow(QMainWindow):
             return
         self._release_control_source("action")
         self._release_control_source("macro")
-        ok = not any(marker in text for marker in ("失败", "异常", "错误", "保护停止"))
+        ok = not any(
+            marker in text
+            for marker in ("失败", "异常", "错误", "保护停止", "回初始取消", "无法回初始")
+        )
         self._info_panel.set_current_action("--")
         self._info_panel.set_status(text, ok=ok)
         self._action_panel.finish_progress(text)
@@ -3366,8 +3390,14 @@ class MainWindow(QMainWindow):
             },
             puppet_safe_mode=False,
         )
-        self._actions.append(action)
-        save_actions(self._actions_path, self._actions)
+        actions = [*self._actions, action]
+        try:
+            save_actions(self._actions_path, actions)
+        except Exception as exc:
+            QMessageBox.critical(self, "保存动作失败", str(exc))
+            self._log_line(f"保存动作失败：{exc}")
+            return
+        self._actions = actions
         self._load_actions()
         self._log_line(f"已保存动作：{action.title}")
 
@@ -3850,6 +3880,10 @@ class MainWindow(QMainWindow):
         if thread is not self._camera_thread or thread.isRunning():
             return
         self._camera_thread = None
+        error = getattr(thread, "error", "")
+        if error:
+            self._camera_finish_status = f"状态：运行异常（{error}）"
+            self._log_line(f"摄像头读取异常：{error}")
         if (
             service is not None
             and service is self._camera_service

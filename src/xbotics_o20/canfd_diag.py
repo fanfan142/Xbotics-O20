@@ -208,7 +208,21 @@ def run_canfd_diagnostics(
         return result
     try:
         canbus = NativeCanfdBus(canfd_device=canfd_device, channel=channel, sdk_root=sdk_root)
-        native = canbus.load()
+        try:
+            native = canbus.load()
+        except OSError as exc:
+            # NativeCanfdBus.load 会先写入 status 再因动态库未就绪抛 OSError；
+            # 这里仍要输出已解析到的库信息和结论，而不是落入通用异常分支。
+            native = canbus.status
+            if native is None:
+                raise
+            ready = native.ready
+            result["library"] = _native_payload(native)
+            message = str(exc) if ready else (native.message or str(exc))
+            steps.append(_step("resolve_native_libraries", False, message=message))
+            result["error"] = message
+            result["diagnosis"] = "CANFD 动态库加载失败，无法继续诊断。" if ready else "CANFD 动态库不可用，无法继续诊断。"
+            return result
         result["library"] = _native_payload(native)
         steps.append(_step("resolve_native_libraries", native.ready, message=native.message))
         if not native.ready:

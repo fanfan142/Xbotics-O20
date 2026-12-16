@@ -48,6 +48,7 @@ def test_o20_urdf_references_all_finger_meshes() -> None:
     assert len(links) == 17
     assert len(joints) == 16
     assert len(set(mesh_names)) == 17
+    assert set(mesh_names) == {path.name for path in MESH_DIR.glob("*.STL")}
     assert "hand_link.STL" in mesh_names
     assert any(name.startswith("thumb_") for name in mesh_names)
     assert any(name.startswith("index_") for name in mesh_names)

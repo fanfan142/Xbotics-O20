@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from pathlib import Path
 
 from xbotics_o20.actions import (
@@ -108,6 +109,69 @@ def test_player_limits_loop_boundary_steps():
 
     assert result.ok
     assert [round(frame[5]) for frame in sent] == [0, 60, 120, 180, 120, 60, 0, 60, 120, 180]
+
+
+def test_player_stop_event_interrupts_frame_hold_and_returns_home() -> None:
+    backend = MockO20Backend()
+    backend.connect()
+    target = list(HOME_POSITIONS)
+    target[5] = 30
+    action = ActionDefinition(
+        name="test",
+        title="测试",
+        description="",
+        category="test",
+        aliases=[],
+        loop=1,
+        frames=[ActionFrame(positions=target, speed=60, hold_sec=5.0)],
+    )
+    stop_event = threading.Event()
+    tracked: list[list[float]] = []
+
+    def on_frame(positions: list[float]) -> None:
+        tracked.append(list(positions))
+        stop_event.set()
+
+    started_at = time.monotonic()
+    result = ActionPlayer(SafetyConfig(max_step_per_frame=1000, min_frame_dt_s=0, return_home_on_stop=True)).play(
+        action,
+        backend,
+        stop_event=stop_event,
+        frame_callback=on_frame,
+    )
+    elapsed = time.monotonic() - started_at
+
+    assert not result.ok
+    assert result.frames_sent == 1
+    assert "已停止" in result.message
+    assert "已回初始" in result.message
+    assert elapsed < 2.0
+    assert tracked[0][5] == 30
+    assert backend.get_state().positions == HOME_POSITIONS
+
+
+def test_normalize_action_coerces_malformed_fields_without_raising() -> None:
+    action = normalize_action(
+        {
+            "name": "malformed",
+            "title": "坏数据",
+            "category": "preset",
+            "aliases": "not-a-list",
+            "loop": True,
+            "frames": [
+                {"positions": None, "speed": True, "hold_sec": float("nan")},
+                {"positions": [0] * JOINT_COUNT, "speed": "fast", "hold_sec": 999},
+            ],
+        }
+    )
+
+    assert action.aliases == []
+    assert action.loop == 1
+    assert action.frames[0].positions == HOME_POSITIONS
+    assert action.frames[0].speed == 60
+    assert action.frames[0].hold_sec == 0.18
+    assert action.frames[1].speed == 60
+    assert action.frames[1].hold_sec == 30.0
 
 
 def test_player_stop_returns_home():

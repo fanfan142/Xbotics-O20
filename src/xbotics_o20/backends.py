@@ -30,6 +30,9 @@ class O20BackendError(RuntimeError):
 
 
 ROS2_STATE_TIMEOUT_S = 3.0
+# ROS2 SDK 控制器（Linux 直连回退路径）的 _read_* 只是异步发请求、由 SDK 后台线程收包，
+# 模型里的 last_update_time 超过该时长未刷新即视为读数过期。
+SDK_MODEL_STALE_TIMEOUT_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,7 @@ class DirectO20Backend:
         self._connected = False
         self._error = ""
         self._last_info_request_at = 0.0
+        self._connected_at = 0.0
         self._native_status: NativeLibraryStatus | None = None
         self._sdk_log = ""
         self._process_lock: CanfdProcessLock | None = None
@@ -246,6 +250,7 @@ class DirectO20Backend:
         except Exception as exc:
             self._error = str(exc)
             self._connected = False
+            self._connected_at = 0.0
             if controller is not None:
                 try:
                     controller.disconnect()
@@ -256,6 +261,7 @@ class DirectO20Backend:
             raise
         self._controller = controller
         self._connected = True
+        self._connected_at = time.time()
         self._error = ""
         self._last_info_request_at = 0.0
         return True
@@ -265,6 +271,7 @@ class DirectO20Backend:
             controller = self._controller
             self._controller = None
             self._connected = False
+            self._connected_at = 0.0
             error: Exception | None = None
             if controller is not None:
                 try:
@@ -365,8 +372,24 @@ class DirectO20Backend:
                 except Exception as exc:
                     errors.append(f"{method_name}: {exc}")
         if not errors:
+            errors.extend(self._stale_sdk_model_errors())
+        if not errors:
             self._last_info_request_at = now
         return errors
+
+    def _stale_sdk_model_errors(self) -> list[str]:
+        """补充检测异步 SDK 模型的缓存过期（其 _read_* 返回 None，无法靠返回值报错）。"""
+        model = getattr(self._controller, "model", None)
+        last_update = getattr(model, "last_update_time", None)
+        if isinstance(last_update, bool) or not isinstance(last_update, (int, float)):
+            return []
+        # SDK 模型在控制器构造时就写入 last_update_time；连接耗时较久或刚启动监控时
+        # 还没有收到首帧位置，不能把连接前的旧时间戳当成“已断开”，从连接成功时刻起算宽限期。
+        reference = max(float(last_update), self._connected_at)
+        age = time.time() - reference
+        if age > SDK_MODEL_STALE_TIMEOUT_S:
+            return [f"设备关节状态已 {age:.1f}s 未更新（设备可能已断开）"]
+        return []
 
     @staticmethod
     def _read_joint_attr_list(model, attr_name: str, *, as_int: bool = False):

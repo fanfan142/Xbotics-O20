@@ -48,6 +48,44 @@ def test_config_normalizes_bad_values():
     assert config.camera.mirror is False
 
 
+def test_config_normalizes_non_finite_numbers_partial_flags_and_blank_text():
+    config = app_config_from_dict(
+        {
+            "o20": {
+                "start_monitoring": 0,
+                "calibrate_on_connect": 1,
+                "sdk_root": "  /opt/o20  ",
+            },
+            "safety": {
+                "max_step_per_frame": float("nan"),
+                "max_current_ma": float("inf"),
+                "min_frame_dt_s": 1,
+                "stop_on_read_error": 0,
+            },
+            "action_library": {"path": "   "},
+            "ui": {
+                "window_title": "   ",
+                "show_positions": "no",
+                "show_public20": 1,
+                "show_current": 0,
+            },
+        }
+    )
+
+    assert config.o20.start_monitoring is False
+    assert config.o20.calibrate_on_connect is True
+    assert config.o20.sdk_root == "/opt/o20"
+    assert config.safety.max_step_per_frame == 45.0
+    assert config.safety.max_current_ma == 1200.0
+    assert config.safety.min_frame_dt_s == 1.0
+    assert config.safety.stop_on_read_error is False
+    assert config.action_library.path == "runtime/action_library/actions.json"
+    assert config.ui.window_title == "Xbotics O20 控制台"
+    assert config.ui.show_positions is False
+    assert config.ui.show_public20 is True
+    assert config.ui.show_current is False
+
+
 def test_default_config_leaves_abduction_space_unlocked():
     config = app_config_from_dict({})
 

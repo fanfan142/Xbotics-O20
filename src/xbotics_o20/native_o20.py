@@ -101,6 +101,8 @@ class NativeO20Controller:
 
     def disconnect(self) -> None:
         with self._io_lock:
+            if not self.is_connected:
+                return
             try:
                 self._bus.close_device()
             finally:
@@ -131,8 +133,8 @@ class NativeO20Controller:
         payload = b"".join(value.to_bytes(2, "little", signed=True) for value in target)
         ok = self._send_register(REGISTER_TARGET_POS, payload)
         if ok:
+            # 只记录目标值；当前位置必须由 REGISTER_CURRENT_POS 回读，不能用指令值冒充实测值。
             self.model.set_target_positions(target16)
-            self.model.update_joint_positions(target16)
         return ok
 
     def _read_current_positions(self) -> bool:

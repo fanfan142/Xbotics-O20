@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import site
 import sys
@@ -125,6 +126,8 @@ def _merge_dataclass(cls, payload: dict[str, Any] | None):
 def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
     if isinstance(value, str):
         text = value.strip().lower()
         if text in {"1", "true", "yes", "on"}:
@@ -147,6 +150,9 @@ def _as_float(value: Any, default: float, minimum: float, maximum: float) -> flo
         number = float(value)
     except Exception:
         number = default
+    if not math.isfinite(number):
+        # JSON 允许 NaN/Infinity；不能把非有限阈值钳到上限而变相关闭保护。
+        number = default
     return max(minimum, min(maximum, number))
 
 
@@ -159,6 +165,7 @@ def normalize_app_config(config: AppConfig) -> AppConfig:
     config.o20.default_speed = _as_int(config.o20.default_speed, default.o20.default_speed, 0, 130)
     config.o20.start_monitoring = _as_bool(config.o20.start_monitoring, default.o20.start_monitoring)
     config.o20.calibrate_on_connect = _as_bool(config.o20.calibrate_on_connect, default.o20.calibrate_on_connect)
+    config.o20.sdk_root = str(config.o20.sdk_root).strip() if isinstance(config.o20.sdk_root, str) else default.o20.sdk_root
 
     config.safety.clamp_positions = _as_bool(config.safety.clamp_positions, default.safety.clamp_positions)
     config.safety.max_step_per_frame = _as_float(config.safety.max_step_per_frame, default.safety.max_step_per_frame, 0.0, 1000.0)
@@ -172,8 +179,21 @@ def normalize_app_config(config: AppConfig) -> AppConfig:
     config.safety.return_home_on_stop = _as_bool(config.safety.return_home_on_stop, default.safety.return_home_on_stop)
     config.safety.return_home_speed = _as_int(config.safety.return_home_speed, default.safety.return_home_speed, 0, 130)
 
+    config.action_library.path = (
+        config.action_library.path.strip()
+        if isinstance(config.action_library.path, str) and config.action_library.path.strip()
+        else default.action_library.path
+    )
+
+    config.ui.window_title = (
+        config.ui.window_title
+        if isinstance(config.ui.window_title, str) and config.ui.window_title.strip()
+        else default.ui.window_title
+    )
     config.ui.window_width = _as_int(config.ui.window_width, default.ui.window_width, 640, 3840)
     config.ui.window_height = _as_int(config.ui.window_height, default.ui.window_height, 360, 2160)
+    for field_name in ("show_positions", "show_public20", "show_current", "show_temperature", "show_fault"):
+        setattr(config.ui, field_name, _as_bool(getattr(config.ui, field_name), getattr(default.ui, field_name)))
     config.camera.camera_index = _as_int(config.camera.camera_index, default.camera.camera_index, 0, 16)
     config.camera.mirror = _as_bool(config.camera.mirror, default.camera.mirror)
     config.camera.detection_fps = _as_float(config.camera.detection_fps, default.camera.detection_fps, 1.0, 60.0)

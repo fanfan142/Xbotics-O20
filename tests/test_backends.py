@@ -304,6 +304,53 @@ def test_native_read_helpers_reject_truncated_frames(monkeypatch) -> None:
     assert controller._read_motor_currents() is False
 
 
+def test_direct_backend_detects_stale_async_sdk_model() -> None:
+    model = SimpleNamespace(
+        last_update_time=time.time() - 5.0,
+        get_all_current_positions=lambda: list(HOME_POSITIONS),
+        joints={},
+    )
+    backend = DirectO20Backend()
+    backend._connected = True
+    backend._controller = SimpleNamespace(model=model)
+
+    with pytest.raises(O20BackendError, match="未更新"):
+        backend.get_state()
+
+    model.last_update_time = time.time()
+    state = backend.get_state()
+    assert state.connected is True
+    assert state.positions == list(HOME_POSITIONS)
+
+    for value in (True, None, "5"):
+        model.last_update_time = value
+        assert backend._stale_sdk_model_errors() == []
+
+
+def test_native_disconnect_without_connection_does_not_touch_bus(monkeypatch) -> None:
+    controller = NativeO20Controller()
+    calls: list[str] = []
+    monkeypatch.setattr(controller._bus, "close_device", lambda: calls.append("close"))
+
+    controller.disconnect()
+
+    assert calls == []
+    assert controller.is_connected is False
+
+
+def test_native_send_positions_does_not_fake_current_positions(monkeypatch) -> None:
+    controller = NativeO20Controller()
+    controller.is_connected = True
+    monkeypatch.setattr(controller, "_send_register", lambda *_args, **_kwargs: True)
+    positions = list(HOME_POSITIONS)
+    positions[5] = 42.0
+
+    assert controller.set_joint_positions([int(value) for value in positions] + [0]) is True
+
+    assert controller.model.get_all_current_positions() == [0] * JOINT_COUNT
+    assert controller.model.get_all_target_positions()[5] == 42
+
+
 def test_ros2_disconnect_cleans_state_when_destroy_raises() -> None:
     class ExplodingNode:
         def destroy_node(self) -> None:

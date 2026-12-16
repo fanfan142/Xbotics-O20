@@ -237,6 +237,7 @@ class ControllableCameraThread:
     def __init__(self) -> None:
         self.running = True
         self.stop_calls = 0
+        self.error = ""
 
     def stop(self) -> None:
         self.stop_calls += 1
@@ -320,7 +321,8 @@ def test_camera_cleanup_never_blocks_gui_thread(tmp_path) -> None:
     started_at = time.monotonic()
     assert window._stop_camera(wait_ms=20) is False
     assert time.monotonic() - started_at < 0.15
-    assert service.cleanup_started.wait(1.0)
+    # 摄像头线程可能在 wait_ms 之后才退出，必须继续泵 Qt 事件让 finished 槽启动清理任务。
+    assert _drain_events_until(service.cleanup_started.is_set)
     assert window._camera_thread is None
     assert window._camera_stop_task is not None
     assert window._camera_service is service

@@ -25,7 +25,7 @@ from .config import DEFAULT_CONFIG_PATH, AppConfig, load_app_config, resolve_act
 from .device_scan import build_scan_report, format_scan_report
 from .joints import JOINT_COUNT, clamp_positions, joints_payload, limit_step_sequence, motor17_to_public20
 from .player import ActionPlayer, ensure_state_safe
-from .udev_rules import DEFAULT_UDEV_RULE_PATH, build_rules_for_targets
+from .udev_rules import DEFAULT_UDEV_RULE_PATH, build_rules_for_targets, install_command_for_current_python
 
 
 def _load_config(path: str | None) -> AppConfig:
@@ -249,11 +249,7 @@ def cmd_udev_rule(args: argparse.Namespace) -> int:
             print(rule)
         print()
         print("一键安装命令:")
-        print(
-            "cd "
-            f"{Path.cwd()!s} && sudo env PYTHONPATH=src "
-            f"{sys.executable} -m xbotics_o20 udev-rule --install"
-        )
+        print(install_command_for_current_python())
         if args.vendor_id or args.product_id or args.group or args.symlink or args.serial_specific or args.mode != "0666":
             print("注意：当前显示命令未自动附带自定义参数；如果用了自定义参数，安装时请原样加上。")
         print("安装后执行拔插 CANFD 适配器，再运行 scan 确认 write=True。")
@@ -269,7 +265,10 @@ def cmd_udev_rule(args: argparse.Namespace) -> int:
         ["udevadm", "control", "--reload-rules"],
         ["udevadm", "trigger"],
     ):
-        subprocess.run(command, check=True)
+        try:
+            subprocess.run(command, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise RuntimeError(f"执行 {' '.join(command)} 失败：{exc}") from exc
     print(f"已安装 {rule_path}")
     for rule in rules:
         print(rule)
@@ -289,9 +288,12 @@ def cmd_pose(args: argparse.Namespace) -> int:
     if args.print_public20:
         _print_json({"positions": positions, "public20": motor17_to_public20(positions)})
         return 0
+    speed = args.speed if args.speed is not None else config.o20.default_speed
+    if not 0 <= int(speed) <= 130:
+        raise ValueError("--speed 必须在 0-130 之间")
     backend = _connect_backend(config, args.backend, args.side, args.canfd_device)
     try:
-        ok, sent = _send_pose_safely(config, backend, positions, speed=args.speed or config.o20.default_speed)
+        ok, sent = _send_pose_safely(config, backend, positions, speed=int(speed))
         print(f"发送成功：{sent} 步" if ok else f"发送失败：已发送 {sent} 步")
         return 0 if ok else 2
     finally:

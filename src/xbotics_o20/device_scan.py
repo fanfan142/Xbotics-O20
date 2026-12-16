@@ -89,9 +89,10 @@ def scan_sys_usb() -> list[dict[str, str]]:
         searchable = f"{manufacturer} {product_name}".lower()
         if "can" not in searchable:
             continue
-        busnum = _read_text(item / "busnum").zfill(3)
-        devnum = _read_text(item / "devnum").zfill(3)
-        dev_path = Path("/dev/bus/usb") / busnum / devnum if busnum and devnum else None
+        busnum = _read_text(item / "busnum")
+        devnum = _read_text(item / "devnum")
+        # 空字符串 zfill 会变成 "000"，必须先判空再补零，否则会拼出不存在的 /dev/bus/usb/000/000。
+        dev_path = Path("/dev/bus/usb") / busnum.zfill(3) / devnum.zfill(3) if busnum and devnum else None
         permission_info: dict[str, str] = {}
         if dev_path is not None and dev_path.exists():
             st = dev_path.stat()
