@@ -126,11 +126,13 @@ def test_player_stop_returns_home():
     )
     stop_event = threading.Event()
     stop_event.set()
+    tracked: list[list[float]] = []
 
     result = ActionPlayer(SafetyConfig(max_step_per_frame=1000, min_frame_dt_s=0, return_home_on_stop=True)).play(
         action,
         backend,
         stop_event=stop_event,
+        frame_callback=lambda positions: tracked.append(positions),
     )
 
     assert not result.ok
@@ -167,16 +169,19 @@ def test_player_stop_returns_home_with_step_limit():
     )
     stop_event = threading.Event()
     stop_event.set()
+    tracked: list[list[float]] = []
 
     result = ActionPlayer(SafetyConfig(max_step_per_frame=45, min_frame_dt_s=0, return_home_on_stop=True)).play(
         action,
         backend,
         stop_event=stop_event,
+        frame_callback=lambda positions: tracked.append(positions),
     )
 
     assert not result.ok
     assert "已回初始（4 步）" in result.message
     assert [round(frame[5]) for frame in backend.sent] == [135, 90, 45, 0]
+    assert [round(frame[5]) for frame in tracked] == [135, 90, 45, 0]
 
 
 class HotBackend(MockO20Backend):

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .config import O20Config, PROJECT_ROOT, resolve_project_path
+from .config import O20Config, resolve_project_path
 from .device_scan import scan_sys_usb
 from .native_libs import NativeLibraryStatus, ensure_canfd_native_libraries, patch_canfd_loader
 from .native_o20 import NativeO20Controller
@@ -27,6 +27,9 @@ from .joints import (
 
 class O20BackendError(RuntimeError):
     pass
+
+
+ROS2_STATE_TIMEOUT_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -259,18 +262,28 @@ class DirectO20Backend:
 
     def disconnect(self) -> None:
         with self._io_lock:
-            if self._controller is not None:
-                try:
-                    self._controller.disconnect()
-                finally:
-                    self._controller = None
+            controller = self._controller
+            self._controller = None
             self._connected = False
-            self._release_process_lock()
+            error: Exception | None = None
+            if controller is not None:
+                try:
+                    controller.disconnect()
+                except Exception as exc:
+                    error = exc
+            try:
+                self._release_process_lock()
+            except Exception as exc:
+                if error is None:
+                    error = exc
+            if error is not None:
+                raise error
 
     def _release_process_lock(self) -> None:
-        if self._process_lock is not None:
-            self._process_lock.release()
-            self._process_lock = None
+        process_lock = self._process_lock
+        self._process_lock = None
+        if process_lock is not None:
+            process_lock.release()
 
     def send_positions(self, positions: list[float], *, speed: int = 60) -> bool:
         with self._io_lock:
@@ -298,16 +311,23 @@ class DirectO20Backend:
             temperature_c = None
             fault_status = None
             if self._connected and self._controller is not None:
-                self._request_sensor_snapshot()
+                snapshot_errors = self._request_sensor_snapshot()
+                if snapshot_errors:
+                    self._error = "状态读取失败：" + "; ".join(snapshot_errors)
+                    raise O20BackendError(self._error)
                 model = getattr(self._controller, "model", None)
-                for method_name in ("get_all_current_positions", "get_all_target_positions"):
-                    method = getattr(model, method_name, None)
-                    if callable(method):
-                        try:
-                            positions = clamp_positions(method())
-                            break
-                        except Exception:
-                            pass
+                current_method = getattr(model, "get_all_current_positions", None)
+                target_method = getattr(model, "get_all_target_positions", None)
+                try:
+                    if callable(current_method):
+                        positions = clamp_positions(current_method())
+                    elif callable(target_method):
+                        positions = clamp_positions(target_method())
+                    else:
+                        raise O20BackendError("控制器没有可用的位置读取接口")
+                except Exception as exc:
+                    self._error = f"无法读取关节位置：{exc}"
+                    raise O20BackendError(self._error) from exc
                 current_ma = self._read_joint_attr_list(model, "current_current")
                 temperature_c = self._read_joint_attr_list(model, "current_temp")
                 fault_status = self._read_joint_attr_list(model, "error_status", as_int=True)
@@ -323,11 +343,11 @@ class DirectO20Backend:
                 error=self._error,
             )
 
-    def _request_sensor_snapshot(self) -> None:
+    def _request_sensor_snapshot(self) -> list[str]:
         now = time.monotonic()
         if now - self._last_info_request_at < 0.5:
-            return
-        self._last_info_request_at = now
+            return []
+        errors: list[str] = []
         for method_name in (
             "_read_current_positions",
             "_read_current_temperatures",
@@ -338,10 +358,15 @@ class DirectO20Backend:
             if callable(method):
                 try:
                     with _quiet_sdk_output() as sdk_output:
-                        method()
+                        result = method()
                     self._append_sdk_log(sdk_output.getvalue())
+                    if result is False:
+                        errors.append(f"{method_name} 未收到设备响应")
                 except Exception as exc:
-                    self._error = str(exc)
+                    errors.append(f"{method_name}: {exc}")
+        if not errors:
+            self._last_info_request_at = now
+        return errors
 
     @staticmethod
     def _read_joint_attr_list(model, attr_name: str, *, as_int: bool = False):
@@ -372,6 +397,7 @@ class Ros2TopicBackend:
         self._state_msg = None
         self._last_public20 = motor17_to_public20(HOME_POSITIONS)
         self._last_error = ""
+        self._state_received_at = 0.0
         self._rclpy = None
         self._joint_state_cls = None
         self._shutdown_rclpy = False
@@ -398,27 +424,56 @@ class Ros2TopicBackend:
 
         self._rclpy = rclpy
         self._joint_state_cls = JointState
-        if not rclpy.ok():
-            rclpy.init(args=None)
-            self._shutdown_rclpy = True
-        self._node = rclpy.create_node(f"xbotics_o20_{self.side}_client")
-        prefix = f"/cb_{self.side}_hand"
-        self._publisher = self._node.create_publisher(JointState, f"{prefix}_control_cmd", 10)
-        self._node.create_subscription(JointState, f"{prefix}_state", self._on_state, 10)
-        self._connected = True
-        return True
+        try:
+            if not rclpy.ok():
+                rclpy.init(args=None)
+                self._shutdown_rclpy = True
+            self._node = rclpy.create_node(f"xbotics_o20_{self.side}_client")
+            prefix = f"/cb_{self.side}_hand"
+            self._publisher = self._node.create_publisher(JointState, f"{prefix}_control_cmd", 10)
+            self._node.create_subscription(JointState, f"{prefix}_state", self._on_state, 1)
+            self._state_msg = None
+            self._state_received_at = 0.0
+            self._last_error = ""
+            self._connected = True
+            return True
+        except Exception:
+            try:
+                self.disconnect()
+            except Exception:
+                pass
+            raise
 
     def _on_state(self, msg) -> None:
         self._state_msg = msg
+        self._state_received_at = time.monotonic()
 
     def disconnect(self) -> None:
         with self._io_lock:
-            if self._node is not None:
-                self._node.destroy_node()
-                self._node = None
-            if self._shutdown_rclpy and self._rclpy is not None and self._rclpy.ok():
-                self._rclpy.shutdown()
+            error: Exception | None = None
+            node = self._node
+            self._node = None
+            if node is not None:
+                try:
+                    node.destroy_node()
+                except Exception as exc:
+                    error = exc
+            if self._shutdown_rclpy and self._rclpy is not None:
+                try:
+                    if self._rclpy.ok():
+                        self._rclpy.shutdown()
+                except Exception as exc:
+                    if error is None:
+                        error = exc
             self._connected = False
+            self._publisher = None
+            self._state_msg = None
+            self._state_received_at = 0.0
+            self._shutdown_rclpy = False
+            self._rclpy = None
+            self._joint_state_cls = None
+            if error is not None:
+                raise error
 
     def send_positions(self, positions: list[float], *, speed: int = 60) -> bool:
         with self._io_lock:
@@ -436,19 +491,25 @@ class Ros2TopicBackend:
         with self._io_lock:
             if self._rclpy is not None and self._node is not None:
                 self._rclpy.spin_once(self._node, timeout_sec=0.0)
-            if self._state_msg is not None:
+            if not self._connected:
+                positions = list(HOME_POSITIONS)
+                public = motor17_to_public20(positions)
+            else:
+                if self._state_msg is None:
+                    self._last_error = "尚未收到 ROS2 关节状态"
+                    raise O20BackendError(self._last_error)
+                age = time.monotonic() - self._state_received_at
+                if age > ROS2_STATE_TIMEOUT_S:
+                    self._last_error = f"ROS2 关节状态已过期：{age:.1f}s"
+                    raise O20BackendError(self._last_error)
                 try:
                     public = validate_public_positions([int(round(value)) for value in self._state_msg.position])
                     positions = public20_to_motor17(public)
                     self._last_public20 = public
                     self._last_error = ""
                 except Exception as exc:
-                    public = list(self._last_public20)
-                    positions = public20_to_motor17(public)
                     self._last_error = f"ROS2 状态消息无效：{exc}"
-            else:
-                positions = list(HOME_POSITIONS)
-                public = motor17_to_public20(positions)
+                    raise O20BackendError(self._last_error) from exc
             return O20DeviceState(
                 connected=self._connected,
                 side=self.side,

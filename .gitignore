@@ -1,4 +1,5 @@
 .venv/
+.xbotics_o20_bootstrap.lock
 __pycache__/
 *.py[cod]
 .pytest_cache/

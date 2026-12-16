@@ -135,35 +135,39 @@ class NativeO20Controller:
             self.model.update_joint_positions(target16)
         return ok
 
-    def _read_current_positions(self) -> None:
+    def _read_current_positions(self) -> bool:
         frames = self._read_register(REGISTER_CURRENT_POS, timeout_ms=150)
         for frame in frames:
             values = _parse_int16(frame.data, count=JOINT_COUNT + 1, signed=True)
             if len(values) >= JOINT_COUNT:
                 self.model.update_joint_positions(values[:JOINT_COUNT])
-                return
+                return True
+        return False
 
-    def _read_current_temperatures(self) -> None:
+    def _read_current_temperatures(self) -> bool:
         frames = self._read_register(REGISTER_TEMP_DATA, timeout_ms=120)
         for frame in frames:
-            if frame.data:
+            if len(frame.data) >= JOINT_COUNT:
                 self.model.update_joint_temperatures(frame.data[:JOINT_COUNT])
-                return
+                return True
+        return False
 
-    def _read_motor_currents(self) -> None:
+    def _read_motor_currents(self) -> bool:
         frames = self._read_register(REGISTER_MOTOR_CURRENT, timeout_ms=120)
         for frame in frames:
             values = _parse_int16(frame.data, count=JOINT_COUNT + 1, signed=True)
-            if values:
+            if len(values) >= JOINT_COUNT:
                 self.model.update_motor_currents(values[:JOINT_COUNT])
-                return
+                return True
+        return False
 
-    def _read_error_status(self) -> None:
+    def _read_error_status(self) -> bool:
         frames = self._read_register(REGISTER_ERROR_STATUS, timeout_ms=120)
         for frame in frames:
-            if frame.data:
+            if len(frame.data) >= JOINT_COUNT:
                 self.model.update_error_status(frame.data[:JOINT_COUNT])
-                return
+                return True
+        return False
 
     def _detect_configured_side(self) -> str | None:
         frames = self._read_register(REGISTER_DEVICE_INFO, device_id=SIDE_DEVICE_IDS[self.hand_type], timeout_ms=200, attempts=3)

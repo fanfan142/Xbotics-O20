@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-from .config import PROJECT_ROOT
+from .config import USER_DATA_ROOT
 
 try:
     import fcntl
@@ -18,7 +16,7 @@ except ModuleNotFoundError:  # pragma: no cover - POSIX compatibility
 class CanfdProcessLock:
     def __init__(self, canfd_device: int) -> None:
         self.canfd_device = int(canfd_device)
-        self.path = PROJECT_ROOT / "runtime" / "locks" / f"canfd-{self.canfd_device}.lock"
+        self.path = USER_DATA_ROOT / "locks" / f"canfd-{self.canfd_device}.lock"
         self._file = None
 
     def acquire(self) -> bool:

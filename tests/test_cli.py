@@ -45,6 +45,17 @@ def test_validate_actions_cli_reports_errors(tmp_path, capsys) -> None:
     assert "missing_action" in output
 
 
+def test_custom_config_uses_its_own_action_library_root(tmp_path) -> None:
+    config_path = tmp_path / "profile" / "config.json"
+    config_path.parent.mkdir()
+    config = cli.AppConfig()
+
+    path = cli._actions_path(config, config_path)
+
+    assert path == (config_path.parent / "action_library" / "actions.json").resolve()
+    assert path.is_file()
+
+
 class FakePoseBackend:
     is_connected = False
 

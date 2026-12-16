@@ -43,7 +43,11 @@ def ensure_state_safe(state, config: SafetyConfig) -> None:
                 raise SafetyStop(f"温度超过阈值：{peak:.1f}C > {float(config.max_temperature_c):.1f}C")
 
 
-def _safe_return_home(backend, config: SafetyConfig) -> str:
+def _safe_return_home(
+    backend,
+    config: SafetyConfig,
+    frame_callback: Callable[[list[float]], None] | None = None,
+) -> str:
     if not config.return_home_on_stop:
         return "未配置回初始"
     if not getattr(backend, "is_connected", False):
@@ -61,6 +65,8 @@ def _safe_return_home(backend, config: SafetyConfig) -> str:
             ok = bool(backend.send_positions(point, speed=int(config.return_home_speed)))
             if not ok:
                 return "回初始发送失败"
+            if frame_callback is not None:
+                frame_callback(list(point))
             if index < len(sequence) - 1:
                 time.sleep(max(0.0, float(config.min_frame_dt_s)))
     except Exception as exc:
@@ -129,10 +135,10 @@ class ActionPlayer:
             total = len(frames)
             for frame in frames:
                 if stop_event.is_set():
-                    safe_message = _safe_return_home(backend, self.safety_config)
+                    safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
                     return PlayResult(False, f"{action.title} 已停止，{safe_message}", sent)
                 if not backend.send_positions(frame.positions, speed=frame.speed):
-                    safe_message = _safe_return_home(backend, self.safety_config)
+                    safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
                     return PlayResult(False, f"{action.title} 第 {sent + 1}/{total} 帧发送失败，{safe_message}", sent)
                 ensure_state_safe(backend.get_state(), self.safety_config)
                 if frame_callback is not None:
@@ -142,9 +148,9 @@ class ActionPlayer:
                     progress_callback(sent, total)
                 time.sleep(max(self.safety_config.min_frame_dt_s, frame.hold_sec))
         except SafetyStop as exc:
-            safe_message = _safe_return_home(backend, self.safety_config)
+            safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
             return PlayResult(False, f"{action.title} 保护停止：{exc}，{safe_message}", sent)
         except Exception as exc:
-            safe_message = _safe_return_home(backend, self.safety_config)
+            safe_message = _safe_return_home(backend, self.safety_config, frame_callback)
             return PlayResult(False, f"{action.title} 执行异常：{exc}，{safe_message}", sent)
         return PlayResult(True, f"{action.title} 播放完成", sent)

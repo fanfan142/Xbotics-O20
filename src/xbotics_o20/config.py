@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import site
 import sys
+import sysconfig
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -12,11 +14,17 @@ from typing import Any
 PACKAGE_ROOT = Path(__file__).resolve().parent
 
 
-def _xdg_dir(env_name: str, fallback: str) -> Path:
-    root = os.environ.get(env_name)
-    if root:
-        return Path(root).expanduser() / "xbotics_o20"
-    return Path.home() / fallback / "xbotics_o20"
+def _user_data_root() -> Path:
+    explicit = os.environ.get("XBOTICS_O20_DATA_HOME")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        return (base / "Xbotics" / "O20").resolve()
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "Xbotics" / "O20").resolve()
+    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return (base / "xbotics_o20").resolve()
 
 
 def _find_portable_root() -> Path | None:
@@ -32,14 +40,16 @@ def _find_portable_root() -> Path | None:
 
 
 def _install_data_root() -> Path:
-    return Path(sys.prefix).resolve() / "share" / "xbotics_o20"
+    return Path(sysconfig.get_path("data")).resolve() / "share" / "xbotics_o20"
 
 
 PORTABLE_ROOT = _find_portable_root()
 INSTALL_DATA_ROOT = _install_data_root()
-PROJECT_ROOT = PORTABLE_ROOT or _xdg_dir("XDG_DATA_HOME", ".local/share")
+USER_INSTALL_DATA_ROOT = Path(site.USER_BASE).resolve() / "share" / "xbotics_o20"
+PROJECT_ROOT = PORTABLE_ROOT or INSTALL_DATA_ROOT
+USER_DATA_ROOT = _user_data_root()
 WORKSPACE_ROOT = (PORTABLE_ROOT.parent if PORTABLE_ROOT is not None else PROJECT_ROOT.parent)
-DEFAULT_CONFIG_PATH = PROJECT_ROOT / "runtime" / "config.json"
+DEFAULT_CONFIG_PATH = USER_DATA_ROOT / "config.json"
 CONFIG_SCHEMA_VERSION = 1
 
 
@@ -162,8 +172,8 @@ def normalize_app_config(config: AppConfig) -> AppConfig:
     config.safety.return_home_on_stop = _as_bool(config.safety.return_home_on_stop, default.safety.return_home_on_stop)
     config.safety.return_home_speed = _as_int(config.safety.return_home_speed, default.safety.return_home_speed, 0, 130)
 
-    config.ui.window_width = _as_int(config.ui.window_width, default.ui.window_width, 900, 3840)
-    config.ui.window_height = _as_int(config.ui.window_height, default.ui.window_height, 640, 2160)
+    config.ui.window_width = _as_int(config.ui.window_width, default.ui.window_width, 640, 3840)
+    config.ui.window_height = _as_int(config.ui.window_height, default.ui.window_height, 360, 2160)
     config.camera.camera_index = _as_int(config.camera.camera_index, default.camera.camera_index, 0, 16)
     config.camera.mirror = _as_bool(config.camera.mirror, default.camera.mirror)
     config.camera.detection_fps = _as_float(config.camera.detection_fps, default.camera.detection_fps, 1.0, 60.0)
@@ -193,30 +203,63 @@ def _backup_invalid_config(path: Path) -> None:
         pass
 
 
+def _fallback_config(path: Path) -> AppConfig:
+    resolved = path.expanduser().resolve()
+    if resolved == DEFAULT_CONFIG_PATH.expanduser().resolve():
+        default_path = resolve_resource_path("runtime/config.json")
+        if default_path.exists() and default_path.resolve() != resolved:
+            return load_app_config(default_path)
+    return AppConfig()
+
+
 def load_app_config(path: Path = DEFAULT_CONFIG_PATH) -> AppConfig:
     if not path.exists():
-        return AppConfig()
+        return _fallback_config(path)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         _backup_invalid_config(path)
-        return AppConfig()
+        return _fallback_config(path)
     if not isinstance(payload, dict):
         _backup_invalid_config(path)
-        return AppConfig()
+        return _fallback_config(path)
     return app_config_from_dict(payload)
 
 
 def save_app_config(path: Path, config: AppConfig) -> None:
+    atomic_write_text(
+        path,
+        json.dumps(asdict(normalize_app_config(config)), ensure_ascii=False, indent=2) + "\n",
+    )
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(normalize_app_config(config)), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def resource_roots() -> tuple[Path, ...]:
     roots = [PROJECT_ROOT]
-    if PORTABLE_ROOT is not None and PORTABLE_ROOT != PROJECT_ROOT:
+    if PORTABLE_ROOT is not None:
         roots.append(PORTABLE_ROOT)
-    roots.extend([INSTALL_DATA_ROOT, PACKAGE_ROOT])
+    roots.extend([
+        INSTALL_DATA_ROOT,
+        USER_INSTALL_DATA_ROOT,
+        Path(sys.prefix).resolve() / "share" / "xbotics_o20",
+        PACKAGE_ROOT,
+    ])
     unique: list[Path] = []
     seen: set[Path] = set()
     for root in roots:
@@ -243,3 +286,50 @@ def resolve_project_path(value: str | Path) -> Path:
     if path.is_absolute():
         return path
     return resolve_resource_path(path)
+
+
+def resolve_user_data_path(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    if ".." in path.parts:
+        raise ValueError(f"用户数据路径不能包含上级目录：{value}")
+    parts = path.parts[1:] if path.parts and path.parts[0].lower() == "runtime" else path.parts
+    return (USER_DATA_ROOT.joinpath(*parts)).resolve()
+
+
+def ensure_user_resource(value: str | Path) -> Path:
+    target = resolve_user_data_path(value)
+    return _copy_resource_if_missing(value, target)
+
+
+def _copy_resource_if_missing(value: str | Path, target: Path) -> Path:
+    if target.exists():
+        return target
+    source = resolve_resource_path(value)
+    if not source.exists() or source.resolve() == target:
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(source.read_bytes())
+        temporary.replace(target)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+    return target
+
+
+def resolve_action_library_path(value: str | Path, *, data_root: Path | None = None) -> Path:
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    if data_root is not None:
+        if ".." in path.parts:
+            raise ValueError(f"动作库路径不能包含上级目录：{value}")
+        parts = path.parts[1:] if path.parts and path.parts[0].lower() == "runtime" else path.parts
+        target = data_root.expanduser().resolve().joinpath(*parts)
+        return _copy_resource_if_missing(path, target)
+    return ensure_user_resource(path)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import os
-import shutil
 import threading
 import time
 from contextlib import contextmanager
@@ -79,18 +78,7 @@ def _suppress_native_stderr():
 
 
 def _model_path() -> Path:
-    cache_path = Path.home() / ".cache" / "mediapipe" / "hand_landmarker.task"
-    if cache_path.exists():
-        return cache_path
-    bundled = resolve_resource_path("assets/hand_landmarker.task")
-    if bundled.exists():
-        try:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(bundled, cache_path)
-            return cache_path
-        except Exception:
-            return bundled
-    return bundled
+    return resolve_resource_path("assets/hand_landmarker.task")
 
 
 def _landmark_xyz(landmarks, index: int) -> tuple[float, float, float]:
@@ -289,6 +277,7 @@ class CameraService:
             ("CAP_PROP_FRAME_HEIGHT", 480),
             ("CAP_PROP_FPS", 30),
             ("CAP_PROP_BUFFERSIZE", 1),
+            ("CAP_PROP_READ_TIMEOUT_MSEC", 1000),
         ):
             prop = getattr(cv2, prop_name, None)  # type: ignore[arg-type]
             if prop is None:

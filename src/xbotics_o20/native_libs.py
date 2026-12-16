@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .config import PROJECT_ROOT, resolve_project_path, resolve_resource_path
+from .config import USER_DATA_ROOT, resolve_project_path, resolve_resource_path
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ def _safe_extract_archive(archive: Path, target_dir: Path) -> None:
     with tarfile.open(archive) as tar:
         for member in tar.getmembers():
             name = Path(member.name)
-            if name.is_absolute() or ".." in name.parts:
+            if name.is_absolute() or ".." in name.parts or member.issym() or member.islnk() or member.isdev():
                 raise RuntimeError(f"动态库压缩包包含不安全路径：{member.name}")
         tar.extractall(target_dir)
 
@@ -136,7 +136,7 @@ def ensure_canfd_native_libraries(sdk_root: str | Path | None = None) -> NativeL
             driver="libcanbus",
         )
 
-    runtime_root = PROJECT_ROOT / "runtime" / "native_libs"
+    runtime_root = USER_DATA_ROOT / "native_libs"
     archives = _candidate_archives(sdk_root)
     for archive in archives:
         target = runtime_root / archive.stem.replace("(", "_").replace(")", "_")
@@ -151,7 +151,7 @@ def ensure_canfd_native_libraries(sdk_root: str | Path | None = None) -> NativeL
             )
         try:
             _safe_extract_archive(archive, target)
-        except Exception as exc:
+        except Exception:
             continue
         extracted = _find_existing_library_pair([target])
         if extracted is not None:

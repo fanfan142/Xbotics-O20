@@ -1,3 +1,2 @@
-# 兼容旧分发说明的摄像头依赖清单；OpenCV/MediaPipe 已进入 requirements.txt 主依赖。
-opencv-python>=4.12.0
-mediapipe>=0.10.33
+# 兼容旧分发入口；实际依赖统一由主清单维护。
+-r requirements.txt

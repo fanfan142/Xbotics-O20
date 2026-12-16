@@ -21,7 +21,7 @@ from .actions import (
 )
 from .backends import build_backend
 from .canfd_diag import format_canfd_diagnostics, run_canfd_diagnostics
-from .config import DEFAULT_CONFIG_PATH, AppConfig, load_app_config, resolve_project_path
+from .config import DEFAULT_CONFIG_PATH, AppConfig, load_app_config, resolve_action_library_path
 from .device_scan import build_scan_report, format_scan_report
 from .joints import JOINT_COUNT, clamp_positions, joints_payload, limit_step_sequence, motor17_to_public20
 from .player import ActionPlayer, ensure_state_safe
@@ -32,8 +32,16 @@ def _load_config(path: str | None) -> AppConfig:
     return load_app_config(Path(path).expanduser().resolve()) if path else load_app_config(DEFAULT_CONFIG_PATH)
 
 
-def _actions_path(config: AppConfig) -> Path:
-    return resolve_project_path(config.action_library.path)
+def _actions_path(config: AppConfig, config_path: str | Path | None = None) -> Path:
+    resolved_config_path = (
+        Path(config_path).expanduser().resolve()
+        if config_path
+        else DEFAULT_CONFIG_PATH
+    )
+    return resolve_action_library_path(
+        config.action_library.path,
+        data_root=resolved_config_path.parent,
+    )
 
 
 def _print_json(payload) -> None:
@@ -79,7 +87,10 @@ def cmd_joints(args: argparse.Namespace) -> int:
 
 def cmd_list_actions(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    actions = load_actions(_actions_path(config), puppet_safe_mode=config.safety.puppet_safe_mode)
+    actions = load_actions(
+        _actions_path(config, args.config),
+        puppet_safe_mode=config.safety.puppet_safe_mode,
+    )
     if args.json:
         _print_json([action_to_dict(action) for action in actions])
         return 0
@@ -91,7 +102,11 @@ def cmd_list_actions(args: argparse.Namespace) -> int:
 
 def cmd_validate_actions(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    path = Path(args.path).expanduser().resolve() if args.path else _actions_path(config)
+    path = (
+        Path(args.path).expanduser().resolve()
+        if args.path
+        else _actions_path(config, args.config)
+    )
     required_names = [*PRODUCT_REQUIRED_ACTION_NAMES] if args.product else []
     required_names.extend(args.require or [])
     issues = validate_action_library(path, required_names=required_names)
@@ -244,8 +259,8 @@ def cmd_udev_rule(args: argparse.Namespace) -> int:
         print("安装后执行拔插 CANFD 适配器，再运行 scan 确认 write=True。")
         return 0
 
-    if os.geteuid() != 0:
-        raise RuntimeError("安装 udev 规则需要 root 权限；请用 sudo 运行本命令")
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        raise RuntimeError("安装 udev 规则只在 Linux 上可用且需要 root 权限；请用 sudo 运行本命令")
     rule_path = Path(args.rule_path).expanduser()
     if not rule_path.is_absolute():
         raise RuntimeError("udev 规则路径必须是绝对路径")
@@ -266,7 +281,10 @@ def cmd_pose(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
     positions = args.positions
     if positions is None:
-        actions = load_actions(_actions_path(config), puppet_safe_mode=config.safety.puppet_safe_mode)
+        actions = load_actions(
+            _actions_path(config, args.config),
+            puppet_safe_mode=config.safety.puppet_safe_mode,
+        )
         positions = find_action(actions, args.name).frames[-1].positions
     if args.print_public20:
         _print_json({"positions": positions, "public20": motor17_to_public20(positions)})
@@ -282,7 +300,10 @@ def cmd_pose(args: argparse.Namespace) -> int:
 
 def cmd_play(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    actions = load_actions(_actions_path(config), puppet_safe_mode=config.safety.puppet_safe_mode)
+    actions = load_actions(
+        _actions_path(config, args.config),
+        puppet_safe_mode=config.safety.puppet_safe_mode,
+    )
     action = find_action(actions, args.name)
     backend = _connect_backend(config, args.backend, args.side, args.canfd_device)
     try:
@@ -301,7 +322,7 @@ def cmd_play(args: argparse.Namespace) -> int:
 
 def cmd_draft(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    path = _actions_path(config)
+    path = _actions_path(config, args.config)
     actions = load_actions(path, puppet_safe_mode=config.safety.puppet_safe_mode)
     draft = draft_from_prompt(args.prompt, actions)
     if args.save:
@@ -314,7 +335,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
 
 def cmd_import_demo(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    path = _actions_path(config)
+    path = _actions_path(config, args.config)
     actions = load_actions(path, puppet_safe_mode=config.safety.puppet_safe_mode)
     imported = []
     source_paths: list[Path] = []

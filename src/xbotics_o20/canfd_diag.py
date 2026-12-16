@@ -9,14 +9,11 @@ from .canfd_driver import (
     DLC_TO_LEN,
     SIDE_DEVICE_IDS,
     STATUS_OK,
-    CanFDConfig,
     CanFDMsg,
-    DevInfo,
     NativeCanfdBus,
     create_frame_id,
     decode_frame_id,
 )
-from .native_libs import ensure_canfd_native_libraries
 from .process_lock import CanfdProcessLock
 
 
@@ -62,62 +59,6 @@ def _native_payload(native) -> dict[str, Any]:
 
 def _step(name: str, ok: bool, **fields: Any) -> dict[str, Any]:
     return {"name": name, "ok": ok, **fields}
-
-
-def _configure_canbus_functions(canbus) -> None:
-    canbus.CAN_ScanDevice.restype = ctypes.c_int
-    canbus.CAN_OpenDevice.argtypes = [ctypes.c_int, ctypes.c_int]
-    canbus.CAN_OpenDevice.restype = ctypes.c_int
-    canbus.CAN_CloseDevice.argtypes = [ctypes.c_int, ctypes.c_int]
-    canbus.CAN_CloseDevice.restype = ctypes.c_int
-    canbus.CAN_ReadDevInfo.argtypes = [ctypes.c_int, ctypes.POINTER(DevInfo)]
-    canbus.CAN_ReadDevInfo.restype = ctypes.c_int
-    canbus.CANFD_Init.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(CanFDConfig)]
-    canbus.CANFD_Init.restype = ctypes.c_int
-    canbus.CAN_SetFilter.argtypes = [
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    canbus.CAN_SetFilter.restype = ctypes.c_int
-    canbus.CANFD_Transmit.argtypes = [
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.POINTER(CanFDMsg),
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    canbus.CANFD_Transmit.restype = ctypes.c_int
-    canbus.CANFD_Receive.argtypes = [
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.POINTER(CanFDMsg),
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    canbus.CANFD_Receive.restype = ctypes.c_int
-
-
-def _default_config() -> CanFDConfig:
-    return CanFDConfig(
-        1000000,
-        5000000,
-        0x0,
-        0x0,
-        0x0,
-        0x0,
-        0x0,
-        0x0,
-        0x0,
-        0x0,
-        0x04,
-        0x0,
-        0x1,
-    )
 
 
 def _empty_read_message(device_id: int, register_addr: int) -> CanFDMsg:

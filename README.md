@@ -12,14 +12,23 @@
 - 同步反馈：URDF 模型、姿态视图、滑块和 20 位姿态数据保持同步。
 - 视角控制：URDF 模型支持手背、掌心、侧面和复位视角。
 - 手势遥控：摄像头识别手部姿态，并映射到 O20 关节空间。
-- 遥控调参：可调整平滑、侧摆灵敏度、侧摆死区和发送阈值，并显示最近侧摆输出。
+- 遥控调参：可调整平滑、侧摆增益、侧摆死区和发送阈值，并显示最近侧摆输出。
 - 动作系统：预设手势、txt 动作导入、自定义动作和宏队列。
 - 安全防护：步长限制、电流/温度保护、停止请求和控制源互斥。
 - 诊断工具：检查运行环境、CANFD 运行文件、设备响应和动作库格式。
 
 ## 更新日志
 
+### v0.3.0 (2026-12-16)
+
+- 界面重构为分页工作区（状态 / 关节 / 模型 / 动作 / 视觉 / 日志），采用紧凑扁平主题与更清晰的连接/控制状态栏
+- 修复空闲刷新覆盖未发送手动滑块编辑的问题，并补充桌面状态安全回归测试
+- `run_console.py` 启动器自动创建/修复仓库内 `.venv`，支持离线复用并串行化并发启动
+- 模板资源与用户数据目录分离；完善动作库路径解析、诊断信息与平台支持说明
+- 补齐依赖约束、发布页面截图与更多单元测试
+
 ### v0.2.0 (2026-07-20)
+
 
 **界面优化**
 - 全面重写 QSS 样式表：渐变按钮、圆角卡片、自定义滚动条、焦点高亮、工具提示深色主题
@@ -47,25 +56,29 @@
 
 ## 快速开始
 
-Windows PowerShell：
+克隆仓库后无需手动创建或激活虚拟环境。首次启动需要联网下载依赖；启动器会在仓库内创建专用 `.venv`，所有依赖只安装到该环境，完成后自动重启控制台。依赖完整时，后续启动会跳过安装；无效或从其他机器复制来的普通 `.venv` 会原位修复并重装依赖，不会清空目录。并发启动会串行完成环境检查，避免同时修改依赖。
+
+Windows 可直接双击 `run.bat`，也可在 PowerShell 中运行：
 
 ```powershell
-cd "xbotics_o20"
-python -m venv ".venv"
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r "requirements.txt"
 python "run_console.py"
 ```
 
-Linux：
+Linux 在仓库目录中运行：
 
 ```bash
-cd "xbotics_o20"
-python3 -m venv ".venv"
-source ".venv/bin/activate"
-python -m pip install -r "requirements.txt"
-python "run_console.py"
+python3 "run_console.py"
 ```
+
+入口脚本始终根据自身位置解析仓库文件，因此可以从任意工作目录调用，也不依赖环境激活。若首次安装失败，检查网络和 Python 版本后再次运行同一命令即可。
+
+## 支持边界
+
+- 支持 64 位 CPython 3.10 至 3.13；不支持 32 位 Python 或 Python 3.14 及以上版本。
+- 桌面控制台支持 Windows 10/11 x64 和主流 x86_64 Linux 发行版。macOS、ARM Linux 与移动平台不在当前支持范围内。
+- 首次依赖安装需要访问 Python 包索引；`.venv` 依赖完整后可离线启动。
+- 仓库仅内置 Windows x64 的 `HCanbus.dll`。Linux 连接真机仍需安装厂商 CANFD 运行库并配置设备权限；虚拟模式不需要硬件或驱动。
+- 摄像头手势依赖 MediaPipe 提供的 `opencv-contrib-python`，主依赖不会同时安装冲突的 `opencv-python`。
 
 首次只想查看界面和动作库，可选择“虚拟模式”。连接实物前建议先运行诊断：
 
@@ -91,7 +104,7 @@ PYTHONPATH=src python -m xbotics_o20 canfd-diag --canfd-device 0
 - 开启手势遥控、动作播放或宏执行时，滑块切换为“实时读数”，只跟随当前姿态显示，不再接受手动抢控制。
 - 顶部和读数面板会显示当前控制源；控制源为空闲时滑块才负责控制发送。
 - 侧摆关节滑块会标注运动范围和初始位置，便于确认负值、正值和回初始位置。
-- 手势遥控参数默认保持原有控制手感；侧摆识别偏弱时先提高“侧摆灵敏”，抖动明显时再增加“侧摆死区”或降低“发送阈值”。
+- 手势遥控参数默认保持原有控制手感；侧摆识别偏弱时先提高“侧摆增益”，抖动明显时再增加“侧摆死区”或降低“发送阈值”。
 - 手动实时、手势遥控、动作播放、宏执行同一时间只能有一个发送源。
 - 默认回初始采用中性侧摆姿态；避让姿态保护为显式开关，默认不压住食指/小指侧摆。
 - 每次发送都会经过关节范围、最大步长、电流和温度保护；触发保护后会停止当前实时控制。
@@ -133,7 +146,12 @@ PYTHONPATH=src python -m xbotics_o20 play wave_left --backend mock --progress
 PYTHONPATH=src python -m xbotics_o20 import-demo "<动作目录>" --save
 ```
 
-动作库位于 `runtime/action_library/actions.json`。每帧使用 16 个关节值：
+仓库内的 `runtime/config.json` 与 `runtime/action_library/actions.json` 是只读初始模板。首次运行后，可写配置、动作库和日志位于用户数据目录：
+
+- Windows：`%LOCALAPPDATA%/Xbotics/O20`
+- Linux：`${XDG_DATA_HOME:-~/.local/share}/xbotics_o20`
+
+动作库实际文件为该目录下的 `action_library/actions.json`；通过 `--config` 指定配置时，动作库位于该配置文件同级的 `action_library/actions.json`。每帧使用 16 个关节值：
 
 ```json
 {

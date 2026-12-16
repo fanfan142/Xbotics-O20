@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .config import PROJECT_ROOT
+from .config import atomic_write_text, resolve_user_data_path
 from .joints import HOME_POSITIONS, JOINTS, JOINT_COUNT, clamp_positions, keep_puppet_pose_safe
 
 
-DEFAULT_ACTIONS_PATH = PROJECT_ROOT / "runtime" / "action_library" / "actions.json"
+DEFAULT_ACTIONS_PATH = resolve_user_data_path("runtime/action_library/actions.json")
 PRODUCT_REQUIRED_ACTION_NAMES = (
     "reset",
     "fist",
@@ -268,9 +268,8 @@ def validate_action_library(
 
 
 def save_actions(path: Path, actions: Iterable[ActionDefinition]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = [action_to_dict(action) for action in actions]
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def load_demo_txt_action(path: Path, *, name: str | None = None, title: str | None = None) -> ActionDefinition:
